@@ -221,3 +221,9 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+shots/
+tnreginet_results.csv
+__pycache__/
+.venv/
+*.egg-info/
