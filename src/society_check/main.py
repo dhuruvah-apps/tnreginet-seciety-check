@@ -8,18 +8,20 @@ from __future__ import annotations
 
 import csv
 import logging
-import os
+import multiprocessing
 import re
-from html.parser import HTMLParser
 from pathlib import Path
 from typing import Final, NamedTuple
 
-from playwright.sync_api import Browser
 from playwright.sync_api import Error as PlaywrightError
-from playwright.sync_api import Page, Playwright, Response, sync_playwright
+from playwright.sync_api import Page, Response, sync_playwright
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
+from society_check.browser import open_browser
 from society_check.captcha_helper import SimpleCaptchaHelper
+from society_check.cli import parse_args as parse_cli_args
+from society_check.html_parser import parse_society_reply
+from society_check.report import get_search_summary, write_search_report
 
 HOME: Final[str] = (
     "https://tnreginet.gov.in/portal"
@@ -38,57 +40,15 @@ NAMES: Final[list[str]] = [
 OUT: Final[Path] = Path.cwd()
 SHOTS: Final[Path] = OUT / "shots"
 RESULTS_CSV: Final[Path] = OUT / "tnreginet_results.csv"
+SEARCH_REPORT: Final[Path] = OUT / "tnreginet_search_report.md"
 MAX_CAPTCHA_ATTEMPTS: Final[int] = 3
 NO_REPLY: Final[str] = "NO REPLY - search again"
-CHROME_CDP_URL: Final[str] = os.environ.get("CHROME_CDP_URL", "http://localhost:9222")
-PAGE_TIMEOUT_MS: Final[int] = 120_000
+MAX_BROWSER_RESTARTS: Final[int] = 2
 
 
 class Option(NamedTuple):
     value: str
     label: str
-
-
-class _TableParser(HTMLParser):
-    """Strictly typed HTML table cell extractor."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.rows: list[list[str]] = []
-        self._row: list[str] = []
-        self._cell: list[str] = []
-        self._in_cell: bool = False
-
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag == "tr":
-            self._row = []
-        elif tag in ("td", "th"):
-            self._in_cell = True
-            self._cell = []
-
-    def handle_endtag(self, tag: str) -> None:
-        if tag in ("td", "th") and self._in_cell:
-            text: str = re.sub(r"\s+", " ", "".join(self._cell)).strip()
-            self._row.append(text)
-            self._in_cell = False
-        elif tag == "tr" and any(self._row):
-            self.rows.append(self._row)
-
-    def handle_data(self, data: str) -> None:
-        if self._in_cell:
-            self._cell.append(data)
-
-
-def parse_society_reply(raw_html: str) -> str:
-    """Parses matched society table rows from searchSocDetails HTML."""
-    parser = _TableParser()
-    parser.feed(raw_html)
-    if not parser.rows:
-        plain: str = re.sub(r"<[^>]+>", " ", raw_html)
-        return re.sub(r"\s+", " ", plain).strip()[:500]
-
-    formatted_rows: list[str] = [" | ".join(cell for cell in row if cell) for row in parser.rows]
-    return " ; ".join(formatted_rows)
 
 
 def close_popups(page: Page) -> None:
@@ -212,7 +172,7 @@ def search(page: Page, reply_file: Path) -> tuple[str, str]:
     return "MATCH FOUND", details
 
 
-def run(page: Page, helper: SimpleCaptchaHelper) -> None:
+def run(page: Page, helper: SimpleCaptchaHelper, names: list[str]) -> None:
     open_search_page(page)
 
     done: set[tuple[str, str, str]] = load_done()
@@ -228,7 +188,7 @@ def run(page: Page, helper: SimpleCaptchaHelper) -> None:
         for zone in get_options(page, "#zone"):
             pick_zone(page, zone.value)
             for district in get_options(page, "#district"):
-                for idx, name in enumerate(NAMES):
+                for idx, name in enumerate(names):
                     if (zone.label, district.label, name) in done:
                         continue
                     prepare_form(
@@ -248,49 +208,64 @@ def run(page: Page, helper: SimpleCaptchaHelper) -> None:
                     open_search_page(page)
 
 
-def open_browser(p: Playwright) -> tuple[Browser, Page]:
-    """Attach to an already running Chrome, or fall back to launching the installed Chrome."""
-    try:
-        browser = p.chromium.connect_over_cdp(CHROME_CDP_URL)
-    except PlaywrightError:
-        print(f"No Chrome listening on {CHROME_CDP_URL}. Launching the installed Chrome instead.")
-        browser = p.chromium.launch(channel="chrome", headless=False)
-        page = browser.new_page()
-    else:
-        print(f"Attached to the running Chrome at {CHROME_CDP_URL}.")
-        context = browser.contexts[0] if browser.contexts else browser.new_context()
-        page = context.new_page()
-    # The portal's pages and menu requests sometimes take over 30 s to respond.
-    page.set_default_timeout(PAGE_TIMEOUT_MS)
-    return browser, page
+def parse_args(argv: list[str] | None = None) -> str:
+    return parse_cli_args(argv, NAMES[0])
 
 
-def main() -> None:
-    SHOTS.mkdir(exist_ok=True)
+def main(argv: list[str] | None = None) -> None:
+    name: str = parse_args(argv)
+    names: list[str] = [name]
 
     try:
-        helper = SimpleCaptchaHelper()
-    except OSError as err:
-        print(f"Configuration error: {err}")
-        return
+        SHOTS.mkdir(exist_ok=True)
 
-    with sync_playwright() as p:
-        browser, page = open_browser(p)
         try:
-            run(page, helper)
-        except KeyboardInterrupt:
-            print("\nStopped by user. Run again to resume from where you left off.")
-            logging.getLogger("asyncio").setLevel(logging.CRITICAL)
-        except PlaywrightError as e:
-            if "closed" not in str(e).lower():
-                raise
-            print("\nBrowser was closed. Run again to resume from where you left off.")
-        finally:
-            try:
-                browser.close()
-            except (PlaywrightError, KeyboardInterrupt):
-                pass
+            helper = SimpleCaptchaHelper()
+        except OSError as err:
+            print(f"Configuration error: {err}")
+            return
+
+        with sync_playwright() as p:
+            restart_count: int = 0
+            while True:
+                try:
+                    browser, page = open_browser(p)
+                except OSError as err:
+                    print(f"Browser configuration error: {err}")
+                    return
+                try:
+                    run(page, helper, names)
+                    print("\nRun completed. Closing browser.")
+                    for summary in get_search_summary(names, NO_REPLY, RESULTS_CSV):
+                        print(f"Search result: {summary}")
+                    report_path: Path = write_search_report(
+                        RESULTS_CSV,
+                        SEARCH_REPORT,
+                        names,
+                        NO_REPLY,
+                    )
+                    print(f"Search report: {report_path}")
+                    return
+                except PlaywrightError as e:
+                    if "closed" not in str(e).lower():
+                        raise
+                    reason: str = " ".join(str(e).split())
+                    if restart_count >= MAX_BROWSER_RESTARTS:
+                        print(f"\nBrowser closed unexpectedly: {reason}")
+                        return
+                    restart_count += 1
+                    print(f"\nBrowser closed unexpectedly: {reason}")
+                    print(f"Relaunching browser ({restart_count}/{MAX_BROWSER_RESTARTS})...")
+                finally:
+                    try:
+                        browser.close()
+                    except PlaywrightError:
+                        pass
+    except KeyboardInterrupt:
+        print("\nStopped by user. Run again to resume from where you left off.")
+        logging.getLogger("asyncio").setLevel(logging.CRITICAL)
 
 
 if __name__ == "__main__":
+    multiprocessing.freeze_support()
     main()

@@ -48,10 +48,17 @@ society-check
 ```
 or without activating it: `poetry run society-check`.
 
-### Browser
-The script uses your installed Google Chrome, not Playwright's bundled Chromium.
+To search a specific society name:
+```
+society-check "ஏழட்டி மக்கள் முன்னேற்ற சங்கம்"
+```
 
-- **Attach to a Chrome you start yourself** (default). Start Chrome with a
+### Browser
+The tool searches for an existing browser and uses the first supported one it
+finds. It checks Chrome, Edge, Chromium, Brave, and Firefox, including standard
+Windows install locations and `PATH`.
+
+- **Attach to a Chrome you start yourself**. Start Chrome with a
   debugging port and its own profile folder (Chrome refuses the port on its
   default profile), then run the script:
   ```
@@ -61,7 +68,16 @@ The script uses your installed Google Chrome, not Playwright's bundled Chromium.
   stops. Set `CHROME_CDP_URL` to use another address (default
   `http://localhost:9222`).
 - **Fallback.** If nothing is listening on that address, the script launches the
-  installed Chrome with a fresh temporary profile.
+  an existing browser with a fresh temporary profile.
+- **Chromium download.** If no supported browser is installed, the tool displays
+  download/setup progress in the console and downloads Playwright Chromium.
+- **Browser selection.** Set `BROWSER=chrome`, `edge`, `chromium`, `brave`,
+  `firefox`, or `auto`. Set the matching executable environment variable
+  (`CHROME_EXECUTABLE_PATH`, `EDGE_EXECUTABLE_PATH`, `CHROMIUM_EXECUTABLE_PATH`,
+  `BRAVE_EXECUTABLE_PATH`, or `FIREFOX_EXECUTABLE_PATH`) to use a custom path.
+- **Headless mode.** Set `HEADLESS=true` to run without a visible browser
+  window. The same searches, CAPTCHA solving, screenshots, CSV, and Markdown
+  report are produced.
 
 The portal can take 30 s or more to answer, so page waits are set to 120 s.
 
@@ -72,6 +88,28 @@ them.
 `tnreginet_results.csv` shows `NO RECORDS FOUND`, `CHECK EVIDENCE` or
 `NO REPLY` for each search; the portal's reply (`.html`) and a screenshot
 (`.png`) go to `shots/`. Each run overwrites the CSV.
+
+After a completed run, the console prints whether each configured name was
+found in any search, was not found and can be used for registration, or could
+not be determined because some searches returned `NO REPLY`.
+The same details for every search are written to
+`tnreginet_search_report.md` before the browser closes.
+
+### Standalone Windows executable
+Build a single-file console executable:
+```
+poetry run pyinstaller society-check.spec
+```
+The executable is created at `dist\society-check.exe`. It contains the Python
+runtime and dependencies, so it does not require Python or Poetry. It still
+uses your existing Chrome/Firefox and requires `GEMINI_API_KEY`.
+The build uses the focused PyInstaller spec, which excludes test, async
+Playwright, Pydantic v1, and other unused modules.
+
+Run it from PowerShell:
+```
+.\dist\society-check.exe "ஏழட்டி மக்கள் முன்னேற்ற சங்கம்"
+```
 
 ## Type check
 ```
