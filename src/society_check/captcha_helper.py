@@ -62,7 +62,7 @@ class SimpleCaptchaHelper:
     def __init__(
         self,
         api_key: str | None = None,
-        model: str = "gemini-2.5-flash",
+        model: str = "gemini-3.1-flash-lite",
         expected_length: int = 5,
         env_file: Path | str | None = None,
     ) -> None:

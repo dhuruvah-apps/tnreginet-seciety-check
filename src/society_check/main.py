@@ -28,12 +28,11 @@ HOME: Final[str] = (
 )
 SEARCH_ACTION: Final[str] = (
     "webHP?requestType=ApplicationRH"
-    "&actionVal=searchSociety&screenId=1130010&auditUSFlag=true"
+    "&actionVal=searchSociety&screenId=1130010&auditUSFlag=true&UserLocaleID=en"
 )
 
 NAMES: Final[list[str]] = [
     "ஏழட்டி மக்கள் முன்னேற்ற சங்கம்",
-    "YEZHATTI PEOPLES PROGRESSIVE ASSOCIATION",  # the portal rejects apostrophes
 ]
 
 OUT: Final[Path] = Path.cwd()
@@ -108,6 +107,7 @@ def close_popups(page: Page) -> None:
 
 def open_search_page(page: Page) -> None:
     page.goto(HOME)
+    page.wait_for_function("() => typeof menuAct === 'function'")
     close_popups(page)
     page.evaluate("action => menuAct(action)", SEARCH_ACTION)
     page.wait_for_selector("#zone")
