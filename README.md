@@ -47,6 +47,24 @@ Edit `NAMES` in `src/society_check/main.py`, then, with the environment activate
 society-check
 ```
 or without activating it: `poetry run society-check`.
+
+### Browser
+The script uses your installed Google Chrome, not Playwright's bundled Chromium.
+
+- **Attach to a Chrome you start yourself** (default). Start Chrome with a
+  debugging port and its own profile folder (Chrome refuses the port on its
+  default profile), then run the script:
+  ```
+  & "C:\Program Files\Google\Chrome\Application\chrome.exe" --remote-debugging-port=9222 --user-data-dir="$env:LOCALAPPDATA\tnreginet-chrome"
+  ```
+  The script opens a new tab in that window and leaves Chrome running when it
+  stops. Set `CHROME_CDP_URL` to use another address (default
+  `http://localhost:9222`).
+- **Fallback.** If nothing is listening on that address, the script launches the
+  installed Chrome with a fresh temporary profile.
+
+The portal can take 30 s or more to answer, so page waits are set to 120 s.
+
 Type each CAPTCHA in the browser; Search starts after the 5th character. A wrong
 code is asked again. Names cannot contain apostrophes, because the portal erases
 them.

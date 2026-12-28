@@ -8,13 +8,15 @@ from __future__ import annotations
 
 import csv
 import logging
+import os
 import re
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Final, NamedTuple
 
+from playwright.sync_api import Browser
 from playwright.sync_api import Error as PlaywrightError
-from playwright.sync_api import Page, Response, sync_playwright
+from playwright.sync_api import Page, Playwright, Response, sync_playwright
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 from society_check.captcha_helper import SimpleCaptchaHelper
@@ -39,6 +41,8 @@ SHOTS: Final[Path] = OUT / "shots"
 RESULTS_CSV: Final[Path] = OUT / "tnreginet_results.csv"
 MAX_CAPTCHA_ATTEMPTS: Final[int] = 3
 NO_REPLY: Final[str] = "NO REPLY - search again"
+CHROME_CDP_URL: Final[str] = os.environ.get("CHROME_CDP_URL", "http://localhost:9222")
+PAGE_TIMEOUT_MS: Final[int] = 120_000
 
 
 class Option(NamedTuple):
@@ -244,6 +248,23 @@ def run(page: Page, helper: SimpleCaptchaHelper) -> None:
                     open_search_page(page)
 
 
+def open_browser(p: Playwright) -> tuple[Browser, Page]:
+    """Attach to an already running Chrome, or fall back to launching the installed Chrome."""
+    try:
+        browser = p.chromium.connect_over_cdp(CHROME_CDP_URL)
+    except PlaywrightError:
+        print(f"No Chrome listening on {CHROME_CDP_URL}. Launching the installed Chrome instead.")
+        browser = p.chromium.launch(channel="chrome", headless=False)
+        page = browser.new_page()
+    else:
+        print(f"Attached to the running Chrome at {CHROME_CDP_URL}.")
+        context = browser.contexts[0] if browser.contexts else browser.new_context()
+        page = context.new_page()
+    # The portal's pages and menu requests sometimes take over 30 s to respond.
+    page.set_default_timeout(PAGE_TIMEOUT_MS)
+    return browser, page
+
+
 def main() -> None:
     SHOTS.mkdir(exist_ok=True)
 
@@ -254,9 +275,9 @@ def main() -> None:
         return
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=False)
+        browser, page = open_browser(p)
         try:
-            run(browser.new_page(), helper)
+            run(page, helper)
         except KeyboardInterrupt:
             print("\nStopped by user. Run again to resume from where you left off.")
             logging.getLogger("asyncio").setLevel(logging.CRITICAL)
